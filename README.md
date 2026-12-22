@@ -1,17 +1,17 @@
 <div align="center">
 
-<img src="assets/images/logo.png" alt="BANDPAD Logo" width="110" />
+<img src="assets/images/logo.png" alt="BANDPAD" width="108" />
 
 # BANDPAD
 
 **Live Chord & Multi-Genre Music Pad**
 
-Cross-platform interactive chord pad built with **Flutter** and **`flutter_soloud`**.  
-Play full-band Major & Minor chords in real time on **Android**, **Windows**, and **Web**.
+Play full-band Major and Minor chords in real time on **Android**, **Windows**, and **Web**.  
+Built with **Flutter** and **`flutter_soloud`**.
 
 ![Version](https://img.shields.io/badge/version-0.0.1--beta-FFD54F?style=flat-square&labelColor=1A1A1A)
 ![Flutter](https://img.shields.io/badge/Flutter-3.x-02569B?style=flat-square&logo=flutter&logoColor=white)
-![Platforms](https://img.shields.io/badge/platforms-Android%20%7C%20Windows%20%7C%20Web-FFA000?style=flat-square&labelColor=1A1A1A)
+![Platforms](https://img.shields.io/badge/Android%20%7C%20Windows%20%7C%20Web-FFA000?style=flat-square&labelColor=1A1A1A)
 
 </div>
 
@@ -19,82 +19,103 @@ Play full-band Major & Minor chords in real time on **Android**, **Windows**, an
 
 ## Preview
 
-| Splash Screen (Landscape) | Chord Pad & Instrument Mixer |
+| Loading | Pad & Mixer |
 | :---: | :---: |
-| ![BANDPAD Splash Screen](docs/screenshot_splash.png) | ![BANDPAD Main Pad](docs/screenshot_main.png) |
+| ![Loading](docs/screenshot_splash.png) | ![Main Pad](docs/screenshot_main.png) |
 
 ---
 
 ## Features
 
-- **14 Chord Pads** — Top row **Major** (`A–G`), bottom row **Minor** (`Am–Gm`), locked in **landscape** for both mobile and desktop.
-- **Synchronized 4-Track Stems** — Powered by `flutter_soloud`. Each chord triggers 4 preloaded `.ogg` stems simultaneously from RAM with zero disk delay.
-- **Groove-Locked Crossfade** — Switching chords mid-bar preserves the current playback position (`seek`) with smooth `80 ms` fade-in, `250 ms` fade-out, and subtle global reverb.
-- **Multi-Genre Dynamic Mixer** — Switch between **Pop**, **Reggae**, **Acoustic**, and **Orchestra**; mixer labels update automatically with per-track **Mute** and **Volume** sliders.
-- **Always-Loop & Sustain Mode (`Space`)** — Held chords loop continuously until released. In Sustain mode, chords stay latched until replaced by another chord or stopped.
-- **Panic / Stop All (`Esc`)** — Cuts all active audio immediately.
-- **Transpose, Octave & BPM** — Semitone shift (`-12` to `+12 st`), quick `-8va` / `+8va` buttons, and `60–180 BPM` tempo control.
-- **Anti-Bug Input Handling** — Desktop ignores `KeyRepeatEvent` to avoid stutter; touch pads use raw `Listener` pointer IDs for reliable multi-touch with zero stuck notes.
-- **Branded Loading Screen** — Black–Gold theme (`#0D0D0D`, `#FFD54F → #FFA000`) with a progress bar wired directly to audio preloading (minimum `3 s`).
+- **14 Chord Pads** — Major (`A–G`) on the top row, Minor (`Am–Gm`) on the bottom row, locked in landscape layout.
+- **4-Track Synchronized Playback** — Preloaded `.ogg` stems played together from RAM via `flutter_soloud` for low-latency response.
+- **Smooth Chord Transitions** — Switching chords mid-bar keeps the beat position locked with crossfading (`80 ms` in / `250 ms` out) and light room reverb.
+- **Live Instrument Mixer** — Independent mute and volume sliders for each instrument; labels switch automatically with the selected genre.
+- **Loop & Sustain Mode** — Held pads loop continuously. Toggle Sustain with `Space` to latch a chord until another chord is pressed or stopped.
+- **Transpose, Octave & Tempo** — Shift pitch from `-12` to `+12` semitones, jump octaves (`-8va` / `+8va`), and adjust tempo between `60–180 BPM`.
+- **Responsive Input** — Multi-touch pointer tracking on mobile (no stuck notes) and repeat-event filtering on desktop keyboards.
+- **Instant Stop / Panic** — Hit `Esc` to cut all sound immediately.
 
 ---
 
 ## Keyboard Mapping
 
+### Major Chords
+
+| Key | Chord |
+| :---: | :--- |
+| `1` | A |
+| `2` | B |
+| `3` | C |
+| `4` | D |
+| `5` | E |
+| `6` | F |
+| `7` | G |
+
+### Minor Chords
+
+| Key | Chord |
+| :---: | :--- |
+| `Q` | Am |
+| `W` | Bm |
+| `E` | Cm |
+| `R` | Dm |
+| `T` | Em |
+| `Y` | Fm |
+| `U` | Gm |
+
+### Controls
+
 | Key | Action |
-| :--- | :--- |
-| `1` – `7` | **Major Chords**: `A`, `B`, `C`, `D`, `E`, `F`, `G` |
-| `Q` – `U` | **Minor Chords**: `Am`, `Bm`, `Cm`, `Dm`, `Em`, `Fm`, `Gm` |
-| `Space` | Toggle **Sustain / Hold Mode** |
-| `Esc` | **Stop All / Panic** |
-| `-` / `+` | **Transpose** `-1` / `+1` semitone |
+| :---: | :--- |
+| `Space` | Toggle Sustain / Hold |
+| `Esc` | Stop All (Panic) |
+| `-` | Transpose `-1` semitone |
+| `+` | Transpose `+1` semitone |
 
 ---
 
-## Multi-Genre Mixer
+## Genres
 
-| Track | Pop | Reggae | Akustik | Orchestra |
-| :--- | :--- | :--- | :--- | :--- |
-| `track_1` | Drum | Drum | Kajon / Perkusi | Timpani / Perkusi |
-| `track_2` | Bass | Bass | Bass Akustik | Cello & Bass |
-| `track_3` | Piano | Gitar | Gitar Akustik | Piano / Harp |
-| `track_4` | Synth | Organ | Biola / Strings | Strings (Biola) |
+| Genre | Instruments |
+| :--- | :--- |
+| **Pop** | Drum, Bass, Piano, Synth |
+| **Reggae** | Drum, Bass, Guitar, Organ |
+| **Acoustic** | Cajon / Percussion, Acoustic Bass, Acoustic Guitar, Strings |
+| **Orchestra** | Timpani / Percussion, Cello & Bass, Piano / Harp, Strings |
 
 ---
 
 ## Getting Started
 
-### Run Locally
-
 ```powershell
+git clone https://github.com/ferdyas/BANDPAD.git
+cd BANDPAD
 flutter pub get
-
-# Web (quick preview)
-flutter run -d chrome
-
-# Windows Desktop (requires Developer Mode enabled)
-flutter run -d windows
-
-# Android device or emulator
-flutter run
 ```
 
-### Build Releases
+Run:
 
 ```powershell
-flutter build windows   # Output: build/windows/x64/runner/Release/
-flutter build apk       # Output: build/app/outputs/flutter-apk/app-release.apk
+flutter run -d chrome      # Web
+flutter run -d windows     # Windows Desktop (requires Developer Mode)
+flutter run                # Android device or emulator
 ```
 
-### Regenerate Audio Assets
+Build:
 
-The repository includes **224 pre-rendered `.ogg` stems** (`4 genres × 14 chords × 4 tracks`, `5.75 MB` total) under `assets/audio/`. To regenerate them (requires **Python 3**, **FluidSynth**, and **FFmpeg**):
+```powershell
+flutter build windows
+flutter build apk
+```
+
+### Audio Assets
+
+Pre-rendered `.ogg` stems (224 files, `5.75 MB` total) live under `assets/audio/`. To rebuild them after editing patterns (requires Python 3, FluidSynth, and FFmpeg):
 
 ```powershell
 python scripts/generate_audio_assets.py
 ```
-
-The reference SoundFont (`assets/sf2/TimGM6mb.sf2`) is kept outside the Flutter asset bundle to keep app builds lightweight.
 
 ---
 
@@ -103,24 +124,40 @@ The reference SoundFont (`assets/sf2/TimGM6mb.sf2`) is kept outside the Flutter 
 ```text
 BANDPAD/
 ├── assets/
-│   ├── images/logo.png
-│   ├── sf2/TimGM6mb.sf2
-│   └── audio/                    # 224 .ogg stems (pop, reggae, akustik, orchestra)
-├── docs/                         # README screenshots
+│   ├── audio/
+│   │   ├── pop/
+│   │   ├── reggae/
+│   │   ├── akustik/
+│   │   └── orchestra/
+│   ├── images/
+│   │   └── logo.png
+│   └── sf2/
+│       └── TimGM6mb.sf2
+├── docs/
+│   ├── screenshot_splash.png
+│   └── screenshot_main.png
 ├── lib/
-│   ├── main.dart                 # Entry point, orientation lock, ChordPadScreen
-│   ├── models/                   # Chord & genre definitions
-│   ├── screens/splash_screen.dart
-│   ├── services/audio_controller.dart
-│   └── widgets/                  # ChordPad, MixerPanel, GoldGridBackground
+│   ├── models/
+│   │   ├── chord.dart
+│   │   └── genre.dart
+│   ├── screens/
+│   │   └── splash_screen.dart
+│   ├── services/
+│   │   └── audio_controller.dart
+│   ├── widgets/
+│   │   ├── chord_pad.dart
+│   │   ├── gold_grid_background.dart
+│   │   └── mixer_panel.dart
+│   └── main.dart
 ├── scripts/
 │   └── generate_audio_assets.py
-└── test/
-    └── widget_test.dart
+├── test/
+│   └── widget_test.dart
+└── pubspec.yaml
 ```
 
 ---
 
-## Copyright
+## License
 
 © 2026 **@yacchan**. All rights reserved.
