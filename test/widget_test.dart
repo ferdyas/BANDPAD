@@ -1,9 +1,11 @@
-import 'package:flutter/foundation.dart';
+import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:music_key_app/main.dart';
 import 'package:music_key_app/models/genre.dart';
 import 'package:music_key_app/services/audio_controller.dart';
+import 'package:music_key_app/services/chord_parser.dart';
+import 'package:music_key_app/widgets/chord_browser_panel.dart';
 
 class FakeAudioEngine implements MusicAudioEngine {
   @override
@@ -31,6 +33,16 @@ class FakeAudioEngine implements MusicAudioEngine {
   @override
   final List<bool> trackMuted =
       List<bool>.filled(AudioController.trackCount, false);
+
+  @override
+  final List<bool> trackSolo =
+      List<bool>.filled(AudioController.trackCount, false);
+
+  @override
+  double masterVolume = 1.0;
+
+  @override
+  double reverbWet = AudioController.defaultReverbWet;
 
   final List<String> calls = [];
   bool lastLoop = false;
@@ -88,6 +100,36 @@ class FakeAudioEngine implements MusicAudioEngine {
   }
 
   @override
+  void setTrackSolo(int trackIndex, bool solo) {
+    trackSolo[trackIndex] = solo;
+    calls.add('solo:$trackIndex:$solo');
+  }
+
+  @override
+  void setMasterVolume(double volume) {
+    masterVolume = volume.clamp(0.0, 1.0);
+    calls.add('master:${masterVolume.toStringAsFixed(2)}');
+  }
+
+  @override
+  void setReverbWet(double wet) {
+    reverbWet = wet.clamp(0.0, 1.0);
+    calls.add('reverb:${reverbWet.toStringAsFixed(2)}');
+  }
+
+  @override
+  void resetMixer() {
+    for (int i = 0; i < AudioController.trackCount; i++) {
+      trackVolumes[i] = 0.8;
+      trackMuted[i] = false;
+      trackSolo[i] = false;
+    }
+    masterVolume = 1.0;
+    reverbWet = AudioController.defaultReverbWet;
+    calls.add('resetMixer');
+  }
+
+  @override
   void setTranspose(int semitones) {
     transposeSemitones = semitones;
     calls.add('transpose:$semitones');
@@ -97,6 +139,11 @@ class FakeAudioEngine implements MusicAudioEngine {
   void setBpm(int newBpm) {
     bpm = newBpm;
     calls.add('bpm:$newBpm');
+  }
+
+  @override
+  void playMetronomeClick({required bool accent}) {
+    calls.add('metro:$accent');
   }
 
   @override
@@ -150,6 +197,8 @@ void main() {
     expect(find.text('Bass'), findsOneWidget);
     expect(find.text('Piano'), findsOneWidget);
     expect(find.text('Synth'), findsOneWidget);
+    expect(find.text('Electric Guitar'), findsOneWidget);
+    expect(find.text('Brass'), findsOneWidget);
   });
 
   testWidgets('keyboard 1-7 and Q-U replace active chord and ignore repeats',
@@ -254,11 +303,24 @@ void main() {
     expect(find.text('Cello & Bass'), findsOneWidget);
     expect(find.text('Piano / Harp'), findsOneWidget);
     expect(find.text('Strings (Biola)'), findsOneWidget);
+    expect(find.text('Brass (Horn)'), findsOneWidget);
+    expect(find.text('Woodwinds (Flute)'), findsOneWidget);
 
     await tester.tap(find.byKey(const Key('mute_track_0')));
     await tester.pump();
     expect(engine.trackMuted[0], isTrue);
     expect(engine.calls.contains('mute:0:true'), isTrue);
+
+    await tester.tap(find.byKey(const Key('solo_track_1')));
+    await tester.pump();
+    expect(engine.trackSolo[1], isTrue);
+    expect(engine.calls.contains('solo:1:true'), isTrue);
+
+    await tester.tap(find.byKey(const Key('reset_mixer_button')));
+    await tester.pump();
+    expect(engine.trackMuted[0], isFalse);
+    expect(engine.trackSolo[1], isFalse);
+    expect(engine.calls.contains('resetMixer'), isTrue);
   });
 
   testWidgets('transpose buttons update semitones and engine state',
@@ -306,5 +368,123 @@ void main() {
     await tester.pump();
     expect(find.text('115 BPM'), findsOneWidget);
     expect(engine.bpm, 115);
+  });
+
+  testWidgets('sharp mode toggle switches pads and metronome/tap tempo work',
+      (tester) async {
+    final engine = FakeAudioEngine();
+    await tester.pumpWidget(MusicKeyApp(audioEngine: engine, showSplash: false));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byKey(const Key('sharp_mode_button')));
+    await tester.pump();
+    expect(find.text('A#'), findsOneWidget);
+    expect(find.text('C#m'), findsOneWidget);
+    expect(find.text('B'), findsOneWidget);
+    expect(find.text('E'), findsNWidgets(2));
+
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.digit1);
+    await tester.pump();
+    expect(find.text('Aktif: A#'), findsOneWidget);
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.digit1);
+    await tester.pump();
+
+    await tester.tap(find.byKey(const Key('metronome_button')));
+    await tester.pump();
+    expect(engine.calls.contains('metro:true'), isTrue);
+
+    await tester.tap(find.byKey(const Key('metronome_button')));
+    await tester.pump();
+  });
+
+  testWidgets('browser panel toggles and Clean Reader Mode steps chords',
+      (tester) async {
+    final engine = FakeAudioEngine();
+    await tester.pumpWidget(
+      MusicKeyApp(
+        audioEngine: engine,
+        showSplash: false,
+        browserWebViewBuilder: (_) => const Center(child: Text('MockWebView')),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byKey(const Key('toggle_browser_button')));
+    await tester.pumpAndSettle();
+    expect(find.text('MockWebView'), findsOneWidget);
+
+    await tester.tap(find.byKey(const Key('close_browser_button')));
+    await tester.pumpAndSettle();
+    expect(find.text('MockWebView'), findsNothing);
+
+    // Verify Clean Reader Mode widget renders scanned song and steps chords.
+    final song = ChordParser.parseRawText('Am   F\nCinta\nC   G\nBali', title: 'Test Song');
+    int activeIdx = 0;
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: StatefulBuilder(
+            builder: (context, setState) => ChordBrowserPanel(
+              parsedSong: song,
+              activeChordIndex: activeIdx,
+              autoPlayEnabled: false,
+              beatsPerChord: 4,
+              onSongScanned: (_) {},
+              onClearSong: () {},
+              onSelectChordIndex: (i) => setState(() => activeIdx = i),
+              onToggleAutoPlay: () {},
+              onChangeBeatsPerChord: (_) {},
+              onPrevChord: () => setState(() => activeIdx = (activeIdx - 1).clamp(0, 3)),
+              onNextChord: () => setState(() => activeIdx = (activeIdx + 1).clamp(0, 3)),
+              onClose: () {},
+            ),
+          ),
+        ),
+      ),
+    );
+    expect(find.text('Test Song'), findsOneWidget);
+    expect(find.text('1/4 (Am)'), findsOneWidget);
+
+    await tester.tap(find.byKey(const Key('next_chord_button')));
+    await tester.pump();
+    expect(find.text('2/4 (F)'), findsOneWidget);
+  });
+
+  testWidgets('Paste Chord dialog parses pasted text into Clean Reader Mode',
+      (tester) async {
+    ParsedSong? scanned;
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: ChordBrowserPanel(
+            parsedSong: null,
+            activeChordIndex: 0,
+            autoPlayEnabled: false,
+            beatsPerChord: 4,
+            onSongScanned: (song) => scanned = song,
+            onClearSong: () {},
+            onSelectChordIndex: (_) {},
+            onToggleAutoPlay: () {},
+            onChangeBeatsPerChord: (_) {},
+            onPrevChord: () {},
+            onNextChord: () {},
+            onClose: () {},
+            webViewBuilder: (_) => const SizedBox(),
+          ),
+        ),
+      ),
+    );
+
+    await tester.tap(find.byKey(const Key('paste_chord_button')));
+    await tester.pumpAndSettle();
+    await tester.enterText(
+      find.byKey(const Key('paste_chord_input')),
+      'Am   F\nLirik',
+    );
+    await tester.tap(find.byKey(const Key('paste_chord_submit')));
+    await tester.pumpAndSettle();
+
+    expect(scanned, isNotNull);
+    expect(scanned!.chords.map((c) => c.playableChordId).toList(), ['Am', 'F']);
   });
 }

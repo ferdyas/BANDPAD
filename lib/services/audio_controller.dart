@@ -18,6 +18,9 @@ abstract class MusicAudioEngine {
   int get bpm;
   List<double> get trackVolumes;
   List<bool> get trackMuted;
+  List<bool> get trackSolo;
+  double get masterVolume;
+  double get reverbWet;
 
   Future<void> init(MusicGenre initialGenre, {AudioLoadProgress? onProgress});
   Future<void> setGenre(MusicGenre newGenre, {AudioLoadProgress? onProgress});
@@ -26,15 +29,20 @@ abstract class MusicAudioEngine {
   void setLooping(bool loop);
   void setTrackVolume(int trackIndex, double volume);
   void setTrackMuted(int trackIndex, bool muted);
+  void setTrackSolo(int trackIndex, bool solo);
+  void setMasterVolume(double volume);
+  void setReverbWet(double wet);
+  void resetMixer();
   void setTranspose(int semitones);
   void setBpm(int bpm);
+  void playMetronomeClick({required bool accent});
   Future<void> dispose();
 }
 
 /// Multi-track low-latency audio controller backed by `flutter_soloud`.
 ///
-/// Preloads 4 stems (`track_1`..`track_4`) for all 14 chords into RAM whenever
-/// the genre changes so all 4 tracks start synchronously with zero disk delay.
+/// Preloads 6 stems (`track_1`..`track_6`) for all 14 chords into RAM whenever
+/// the genre changes so all 6 tracks start synchronously with zero disk delay.
 /// Falls back to tuned SoLoud waveforms if `.ogg` assets are unavailable.
 class AudioController implements MusicAudioEngine {
   AudioController({
@@ -43,12 +51,13 @@ class AudioController implements MusicAudioEngine {
     SoLoud? soloud,
   }) : _soloud = soloud ?? SoLoud.instance;
 
-  static const int trackCount = 4;
+  static const int trackCount = 6;
   static const int minTranspose = -12;
   static const int maxTranspose = 12;
   static const int minBpm = 60;
   static const int maxBpm = 180;
   static const int defaultBpm = 120;
+  static const double defaultReverbWet = 0.22;
 
   final Duration fadeInDuration;
   final Duration fadeOutDuration;
@@ -59,16 +68,24 @@ class AudioController implements MusicAudioEngine {
   bool _isLoading = false;
   bool _usingFallbackSynth = false;
   int _transposeSemitones = 0;
+  int _chordSemitoneOffset = 0;
   int _bpm = defaultBpm;
+  double _masterVolume = 1.0;
+  double _reverbWet = defaultReverbWet;
+
+  AudioSource? _metronomeAccentSrc;
+  AudioSource? _metronomeTickSrc;
 
   final List<double> _trackVolumes = List<double>.filled(trackCount, 0.8);
   final List<bool> _trackMuted = List<bool>.filled(trackCount, false);
+  final List<bool> _trackSolo = List<bool>.filled(trackCount, false);
 
   // Preloaded sources: chordId -> [track_1, track_2, track_3, track_4].
   final Map<String, List<AudioSource>> _loadedChords = {};
 
-  // Active handles for the currently sounding chord.
+  // Active handles and sources for the currently sounding chord.
   final List<SoundHandle> _activeHandles = [];
+  final List<AudioSource> _activeSources = [];
 
   @override
   MusicGenre get genre => _genre;
@@ -95,6 +112,15 @@ class AudioController implements MusicAudioEngine {
   List<bool> get trackMuted => List<bool>.unmodifiable(_trackMuted);
 
   @override
+  List<bool> get trackSolo => List<bool>.unmodifiable(_trackSolo);
+
+  @override
+  double get masterVolume => _masterVolume;
+
+  @override
+  double get reverbWet => _reverbWet;
+
+  @override
   Future<void> init(
     MusicGenre initialGenre, {
     AudioLoadProgress? onProgress,
@@ -105,7 +131,13 @@ class AudioController implements MusicAudioEngine {
       if (!_soloud.isInitialized) {
         await _soloud.init();
       }
+      try {
+        _soloud.setMaxActiveVoiceCount(32);
+      } catch (e) {
+        debugPrint('[AUDIO] Failed to set max active voice count: $e');
+      }
       _enableSubtleReverb();
+      await _initMetronomeSources();
       _isReady = true;
       await setGenre(initialGenre, onProgress: onProgress);
     } catch (e) {
@@ -115,14 +147,57 @@ class AudioController implements MusicAudioEngine {
     }
   }
 
+  Future<void> _initMetronomeSources() async {
+    try {
+      _metronomeAccentSrc =
+          await _soloud.loadWaveform(WaveForm.sin, false, 0.28, 0.0);
+      _soloud.setWaveformFreq(_metronomeAccentSrc!, 1000.0);
+      _metronomeTickSrc =
+          await _soloud.loadWaveform(WaveForm.sin, false, 0.20, 0.0);
+      _soloud.setWaveformFreq(_metronomeTickSrc!, 750.0);
+    } catch (e) {
+      debugPrint('[AUDIO] Metronome init unavailable: $e');
+    }
+  }
+
+  @override
+  void playMetronomeClick({required bool accent}) {
+    if (!_isReady) {
+      return;
+    }
+    final AudioSource? src = accent ? _metronomeAccentSrc : _metronomeTickSrc;
+    if (src == null) {
+      return;
+    }
+    try {
+      final SoundHandle handle = _soloud.play(
+        src,
+        volume: (accent ? 0.45 : 0.30) * _masterVolume,
+      );
+      _soloud.fadeVolume(
+        handle,
+        0.0,
+        const Duration(milliseconds: 45),
+        thenStop: true,
+      );
+    } catch (e) {
+      debugPrint('[AUDIO] Metronome click failed: $e');
+    }
+  }
   /// Adds a light global room reverb so chord transitions feel natural.
   void _enableSubtleReverb() {
     try {
       final reverb = _soloud.filters.freeverbFilter;
+      if (_reverbWet <= 0.0) {
+        if (reverb.isActive) {
+          reverb.deactivate();
+        }
+        return;
+      }
       if (!reverb.isActive) {
         reverb.activate();
       }
-      reverb.wet.value = 0.22;
+      reverb.wet.value = _reverbWet;
       reverb.roomSize.value = 0.55;
       reverb.damp.value = 0.6;
     } catch (e) {
@@ -196,7 +271,9 @@ class AudioController implements MusicAudioEngine {
       0 => 0.16, // percussion / low pulse
       1 => 0.24, // bass
       2 => 0.20, // harmony core
-      _ => 0.14, // pad / strings
+      3 => 0.14, // pad / strings
+      4 => 0.15, // layer 5
+      _ => 0.14, // layer 6
     };
     final AudioSource src =
         await _soloud.loadWaveform(wave, false, scale, 0.0);
@@ -210,11 +287,19 @@ class AudioController implements MusicAudioEngine {
       (_, 1) => WaveForm.triangle,
       (MusicGenre.pop, 2) => WaveForm.sin,
       (MusicGenre.pop, 3) => WaveForm.saw,
+      (MusicGenre.pop, 4) => WaveForm.triangle,
+      (MusicGenre.pop, 5) => WaveForm.saw,
       (MusicGenre.reggae, 2) => WaveForm.square,
       (MusicGenre.reggae, 3) => WaveForm.sin,
+      (MusicGenre.reggae, 4) => WaveForm.saw,
+      (MusicGenre.reggae, 5) => WaveForm.square,
       (MusicGenre.akustik, 2) => WaveForm.triangle,
       (MusicGenre.akustik, 3) => WaveForm.sin,
+      (MusicGenre.akustik, 4) => WaveForm.triangle,
+      (MusicGenre.akustik, 5) => WaveForm.sin,
       (MusicGenre.orchestra, 2) => WaveForm.triangle,
+      (MusicGenre.orchestra, 4) => WaveForm.saw,
+      (MusicGenre.orchestra, 5) => WaveForm.sin,
       _ => WaveForm.saw,
     };
   }
@@ -236,22 +321,77 @@ class AudioController implements MusicAudioEngine {
       0 => root * 0.5, // octave below pulse
       1 => root * 0.5, // bass root
       2 => root, // chord root
-      _ => root * math.pow(2, thirdSemitones / 12.0), // 3rd harmony
+      3 => root * math.pow(2, thirdSemitones / 12.0), // 3rd harmony
+      4 => root * math.pow(2, 7 / 12.0), // 5th harmony
+      _ => root * 2.0, // octave upper layer
     };
   }
 
-  double get _playSpeed => math.pow(2, _transposeSemitones / 12.0).toDouble();
+  double get tempoScale => _bpm / defaultBpm;
 
-  double _effectiveVolume(int trackIndex) {
-    return _trackMuted[trackIndex] ? 0.0 : _trackVolumes[trackIndex];
+  int get effectiveTranspose =>
+      (_transposeSemitones + _chordSemitoneOffset).clamp(
+        minTranspose,
+        maxTranspose,
+      );
+
+  bool get isPitchShiftActive => effectiveTranspose != 0;
+
+  double pitchShiftForTrack(int trackIndex) =>
+      _genre.isUnpitchedTrack(trackIndex) ? 0.0 : effectiveTranspose.toDouble();
+
+  void _applyPitchShift(
+    AudioSource source,
+    int trackIndex, {
+    SoundHandle? handle,
+  }) {
+    try {
+      final filter = source.filters.pitchShiftFilter;
+      if (!isPitchShiftActive) {
+        if (filter.isActive) {
+          filter.deactivate();
+        }
+        return;
+      }
+      if (!filter.isActive) {
+        filter.activate();
+      }
+      final double st = pitchShiftForTrack(trackIndex);
+      filter.wet(soundHandle: handle).value = 1.0;
+      filter.semitones(soundHandle: handle).value = st;
+    } catch (e) {
+      debugPrint('[AUDIO] PitchShift unavailable: $e');
+    }
+  }
+
+  double effectiveVolumeForTrack(int trackIndex) {
+    if (_trackMuted[trackIndex]) {
+      return 0.0;
+    }
+    final bool anySolo = _trackSolo.any((s) => s);
+    if (anySolo && !_trackSolo[trackIndex]) {
+      return 0.0;
+    }
+    return (_trackVolumes[trackIndex] * _masterVolume).clamp(0.0, 1.0);
+  }
+
+  void _syncActiveVolumes() {
+    if (!_isReady) {
+      return;
+    }
+    for (int t = 0; t < _activeHandles.length && t < trackCount; t++) {
+      _soloud.setVolume(_activeHandles[t], effectiveVolumeForTrack(t));
+    }
   }
 
   @override
   void playChord(String chordId, {required bool loop}) {
+    final resolved = resolveChordId(chordId);
+    _chordSemitoneOffset = resolved.extraSemitones;
     if (!_isReady || _isLoading) {
       return;
     }
-    final List<AudioSource>? tracks = _loadedChords[chordId];
+    final List<AudioSource>? tracks = _loadedChords[resolved.baseChordId];
     if (tracks == null || tracks.length != trackCount) {
       return;
     }
@@ -272,13 +412,18 @@ class AudioController implements MusicAudioEngine {
     // Smoothly crossfade out the previous chord (250 ms) while fading in (80 ms).
     stopCurrent();
 
-    final double speed = _playSpeed;
+    final double speed = tempoScale;
+    final PreservePitchMode? pitchMode =
+        _usingFallbackSynth ? null : PreservePitchMode.music;
     for (int t = 0; t < trackCount; t++) {
+      _applyPitchShift(tracks[t], t);
       final SoundHandle handle = _soloud.play(
         tracks[t],
-        volume: _effectiveVolume(t),
+        volume: effectiveVolumeForTrack(t),
         looping: loop,
         fadeIn: fadeInDuration,
+        scale: speed,
+        preservePitch: pitchMode,
       );
       if (resumePos > Duration.zero) {
         // Clamp modulo bar length (2 s) for safe loop-locked seeking.
@@ -289,10 +434,11 @@ class AudioController implements MusicAudioEngine {
           _soloud.seek(handle, clamped).catchError((_) {});
         }
       }
-      if (speed != 1.0) {
-        _soloud.setRelativePlaySpeed(handle, speed);
+      if (isPitchShiftActive) {
+        _applyPitchShift(tracks[t], t, handle: handle);
       }
       _activeHandles.add(handle);
+      _activeSources.add(tracks[t]);
     }
   }
 
@@ -300,10 +446,12 @@ class AudioController implements MusicAudioEngine {
   void stopCurrent({bool immediate = false}) {
     if (!_isReady || _activeHandles.isEmpty) {
       _activeHandles.clear();
+      _activeSources.clear();
       return;
     }
     final List<SoundHandle> toStop = List<SoundHandle>.from(_activeHandles);
     _activeHandles.clear();
+    _activeSources.clear();
     for (final handle in toStop) {
       if (immediate) {
         _soloud.stop(handle);
@@ -325,24 +473,49 @@ class AudioController implements MusicAudioEngine {
 
   @override
   void setTrackVolume(int trackIndex, double volume) {
-    final double clamped = volume.clamp(0.0, 1.0);
-    _trackVolumes[trackIndex] = clamped;
-    if (_isReady && trackIndex < _activeHandles.length) {
-      _soloud.setVolume(
-        _activeHandles[trackIndex],
-        _effectiveVolume(trackIndex),
-      );
-    }
+    _trackVolumes[trackIndex] = volume.clamp(0.0, 1.0);
+    _syncActiveVolumes();
   }
 
   @override
   void setTrackMuted(int trackIndex, bool muted) {
     _trackMuted[trackIndex] = muted;
-    if (_isReady && trackIndex < _activeHandles.length) {
-      _soloud.setVolume(
-        _activeHandles[trackIndex],
-        _effectiveVolume(trackIndex),
-      );
+    _syncActiveVolumes();
+  }
+
+  @override
+  void setTrackSolo(int trackIndex, bool solo) {
+    _trackSolo[trackIndex] = solo;
+    _syncActiveVolumes();
+  }
+
+  @override
+  void setMasterVolume(double volume) {
+    _masterVolume = volume.clamp(0.0, 1.0);
+    _syncActiveVolumes();
+  }
+
+  @override
+  void setReverbWet(double wet) {
+    _reverbWet = wet.clamp(0.0, 1.0);
+    if (!_isReady) {
+      return;
+    }
+    _enableSubtleReverb();
+  }
+
+  @override
+  void resetMixer() {
+    for (int t = 0; t < trackCount; t++) {
+      _trackVolumes[t] = 0.8;
+      _trackMuted[t] = false;
+      _trackSolo[t] = false;
+    }
+    _masterVolume = 1.0;
+    _reverbWet = defaultReverbWet;
+    _syncActiveVolumes();
+    if (_isReady) {
+      _enableSubtleReverb();
     }
   }
 
@@ -352,16 +525,21 @@ class AudioController implements MusicAudioEngine {
     if (!_isReady) {
       return;
     }
-    final double speed = _playSpeed;
-    for (final handle in _activeHandles) {
-      _soloud.setRelativePlaySpeed(handle, speed);
+    for (int t = 0; t < _activeHandles.length && t < _activeSources.length; t++) {
+      _applyPitchShift(_activeSources[t], t, handle: _activeHandles[t]);
     }
   }
 
   @override
   void setBpm(int bpm) {
     _bpm = bpm.clamp(minBpm, maxBpm);
-    // BPM is stored here; avoid altering fallback synth pitch via play speed.
+    if (!_isReady) {
+      return;
+    }
+    final double speed = tempoScale;
+    for (final handle in _activeHandles) {
+      _soloud.setRelativePlaySpeed(handle, speed);
+    }
   }
 
   Future<void> _disposeLoadedSources() async {
@@ -382,6 +560,15 @@ class AudioController implements MusicAudioEngine {
     stopCurrent(immediate: true);
     if (_isReady) {
       await _disposeLoadedSources();
+      for (final src in [_metronomeAccentSrc, _metronomeTickSrc]) {
+        if (src != null) {
+          try {
+            await _soloud.disposeSource(src);
+          } catch (_) {}
+        }
+      }
+      _metronomeAccentSrc = null;
+      _metronomeTickSrc = null;
       if (_soloud.isInitialized) {
         _soloud.deinit();
       }

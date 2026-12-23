@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
@@ -5,6 +7,9 @@ import 'models/chord.dart';
 import 'models/genre.dart';
 import 'screens/splash_screen.dart';
 import 'services/audio_controller.dart';
+import 'services/chord_parser.dart';
+import 'services/tap_tempo.dart';
+import 'widgets/chord_browser_panel.dart';
 import 'widgets/chord_pad.dart';
 import 'widgets/gold_grid_background.dart';
 import 'widgets/mixer_panel.dart';
@@ -23,6 +28,7 @@ class MusicKeyApp extends StatefulWidget {
     super.key,
     this.audioEngine,
     this.showSplash = true,
+    this.browserWebViewBuilder,
   });
 
   /// Optional injection point for widget tests.
@@ -30,6 +36,9 @@ class MusicKeyApp extends StatefulWidget {
 
   /// Allows widget tests to jump straight to the pad screen when desired.
   final bool showSplash;
+
+  /// Optional override for embedded WebView in widget tests.
+  final Widget Function(BuildContext)? browserWebViewBuilder;
 
   @override
   State<MusicKeyApp> createState() => _MusicKeyAppState();
@@ -85,6 +94,7 @@ class _MusicKeyAppState extends State<MusicKeyApp> {
                 key: const ValueKey('pad_screen'),
                 audioEngine: _audioEngine,
                 skipInit: widget.showSplash,
+                browserWebViewBuilder: widget.browserWebViewBuilder,
               ),
       ),
     );
@@ -96,10 +106,12 @@ class ChordPadScreen extends StatefulWidget {
     super.key,
     required this.audioEngine,
     this.skipInit = false,
+    this.browserWebViewBuilder,
   });
 
   final MusicAudioEngine audioEngine;
   final bool skipInit;
+  final Widget Function(BuildContext)? browserWebViewBuilder;
 
   @override
   State<ChordPadScreen> createState() => _ChordPadScreenState();
@@ -116,12 +128,29 @@ class _ChordPadScreenState extends State<ChordPadScreen> {
   String? _currentChord;
   bool _sustainEnabled = false;
   bool _showMixer = true;
+  bool _sharpMode = false;
+  bool _metronomeEnabled = false;
+  bool _showBrowser = false;
+  ParsedSong? _parsedSong;
+  int _readerChordIndex = 0;
+  bool _autoPlayEnabled = false;
+  int _beatsPerChord = 4;
+  int _autoPlayBeatCounter = 0;
+  int _currentBeat = 0; // 0 = idle, 1..4 = active beat
+  Timer? _beatTimer;
+  final TapTempoCalculator _tapTempo = TapTempoCalculator(
+    minBpm: AudioController.minBpm,
+    maxBpm: AudioController.maxBpm,
+  );
 
   MusicGenre _selectedGenre = MusicGenre.pop;
   int _transpose = 0;
   int _bpm = AudioController.defaultBpm;
   List<double> _volumes = List<double>.filled(AudioController.trackCount, 0.8);
   List<bool> _muted = List<bool>.filled(AudioController.trackCount, false);
+  List<bool> _solo = List<bool>.filled(AudioController.trackCount, false);
+  double _masterVolume = 1.0;
+  double _reverbWet = AudioController.defaultReverbWet;
   bool _isLoadingGenre = false;
 
   // Ordered newest-first for a quick on-screen console log preview.
@@ -147,6 +176,9 @@ class _ChordPadScreenState extends State<ChordPadScreen> {
     _selectedGenre = _audio.genre;
     _volumes = List<double>.from(_audio.trackVolumes);
     _muted = List<bool>.from(_audio.trackMuted);
+    _solo = List<bool>.from(_audio.trackSolo);
+    _masterVolume = _audio.masterVolume;
+    _reverbWet = _audio.reverbWet;
     _transpose = _audio.transposeSemitones;
     _bpm = _audio.bpm;
   }
@@ -169,8 +201,50 @@ class _ChordPadScreenState extends State<ChordPadScreen> {
 
   @override
   void dispose() {
+    _beatTimer?.cancel();
     _focusNode.dispose();
     super.dispose();
+  }
+
+  void _syncBeatTimer({bool resetBeat = false}) {
+    final bool shouldRun =
+        _metronomeEnabled || _currentChord != null || _autoPlayEnabled;
+    if (!shouldRun) {
+      _beatTimer?.cancel();
+      _beatTimer = null;
+      _currentBeat = 0;
+      _autoPlayBeatCounter = 0;
+      return;
+    }
+    if (resetBeat || _beatTimer == null) {
+      _beatTimer?.cancel();
+      _currentBeat = 1;
+      _autoPlayBeatCounter = 0;
+      if (_metronomeEnabled) {
+        _audio.playMetronomeClick(accent: true);
+      }
+      final Duration interval = Duration(
+        milliseconds: (60000 / _bpm).round(),
+      );
+      _beatTimer = Timer.periodic(interval, (_) {
+        if (!mounted) {
+          return;
+        }
+        setState(() {
+          _currentBeat = (_currentBeat % 4) + 1;
+          if (_autoPlayEnabled && _parsedSong != null) {
+            _autoPlayBeatCounter++;
+            if (_autoPlayBeatCounter >= _beatsPerChord) {
+              _autoPlayBeatCounter = 0;
+              _stepReaderChord(1, source: 'autoplay');
+            }
+          }
+        });
+        if (_metronomeEnabled) {
+          _audio.playMetronomeClick(accent: _currentBeat == 1);
+        }
+      });
+    }
   }
 
   void _logEvent(String message) {
@@ -182,6 +256,7 @@ class _ChordPadScreenState extends State<ChordPadScreen> {
   }
 
   void _playChord(String chordId, String source) {
+    final bool wasIdle = _currentChord == null;
     if (_currentChord != null && _currentChord != chordId) {
       _logEvent('[STOP] $_currentChord (replaced by $chordId)');
     }
@@ -190,6 +265,7 @@ class _ChordPadScreenState extends State<ChordPadScreen> {
       // Always loop while held or sustained so chords never cut out mid-hold.
       _audio.playChord(chordId, loop: true);
       _logEvent('[PLAY] $chordId ($source)');
+      _syncBeatTimer(resetBeat: wasIdle && !_metronomeEnabled);
     }
   }
 
@@ -230,6 +306,7 @@ class _ChordPadScreenState extends State<ChordPadScreen> {
         } else {
           _audio.stopCurrent();
           _currentChord = null;
+          _syncBeatTimer();
         }
       }
     });
@@ -258,6 +335,7 @@ class _ChordPadScreenState extends State<ChordPadScreen> {
         _audio.stopCurrent();
         _logEvent('[STOP] $_currentChord (sustain released)');
         _currentChord = null;
+        _syncBeatTimer();
       }
     });
   }
@@ -267,8 +345,10 @@ class _ChordPadScreenState extends State<ChordPadScreen> {
       _activePointers.clear();
       _activeKeys.clear();
       _currentChord = null;
+      _autoPlayEnabled = false;
       _audio.stopCurrent(immediate: true);
       _logEvent('[PANIC] All stopped ($source)');
+      _syncBeatTimer();
     });
   }
 
@@ -321,6 +401,91 @@ class _ChordPadScreenState extends State<ChordPadScreen> {
       _bpm = next;
       _audio.setBpm(next);
       _logEvent('[BPM] $next ($source)');
+      if (_beatTimer != null) {
+        _beatTimer?.cancel();
+        _beatTimer = null;
+        _syncBeatTimer();
+      }
+    });
+  }
+
+  void _onTapTempo() {
+    final int? nextBpm = _tapTempo.tap();
+    if (nextBpm != null) {
+      _setBpm(nextBpm, source: 'tap');
+    } else {
+      _logEvent('[BPM] Tap...');
+    }
+  }
+
+  void _toggleMetronome() {
+    setState(() {
+      _metronomeEnabled = !_metronomeEnabled;
+      _syncBeatTimer(resetBeat: _metronomeEnabled && _currentBeat == 0);
+      _logEvent('[METRO] ${_metronomeEnabled ? 'ON' : 'OFF'}');
+    });
+  }
+
+  void _toggleSharpMode() {
+    setState(() {
+      _sharpMode = !_sharpMode;
+      _logEvent('[CHORD] ${_sharpMode ? '#/b ON' : 'Natural'}');
+    });
+  }
+
+  void _toggleBrowser(double viewportWidth) {
+    setState(() {
+      _showBrowser = !_showBrowser;
+      if (_showBrowser && viewportWidth < 900) {
+        _showMixer = false;
+      }
+    });
+  }
+
+  void _onSongScanned(ParsedSong song) {
+    setState(() {
+      _parsedSong = song;
+      _readerChordIndex = 0;
+      _autoPlayEnabled = false;
+      _autoPlayBeatCounter = 0;
+      _logEvent('[READER] ${song.chords.length} chords scanned');
+    });
+  }
+
+  void _selectReaderChord(int index, {String source = 'reader'}) {
+    final song = _parsedSong;
+    if (song == null || song.chords.isEmpty) {
+      return;
+    }
+    final int clamped = index.clamp(0, song.chords.length - 1);
+    _readerChordIndex = clamped;
+    _sustainEnabled = true;
+    _playChord(song.chords[clamped].playableChordId, source);
+  }
+
+  void _stepReaderChord(int delta, {String source = 'step'}) {
+    final song = _parsedSong;
+    if (song == null || song.chords.isEmpty) {
+      return;
+    }
+    final int next = (_readerChordIndex + delta).clamp(0, song.chords.length - 1);
+    _selectReaderChord(next, source: source);
+  }
+
+  void _toggleAutoPlay() {
+    if (_parsedSong == null || _parsedSong!.chords.isEmpty) {
+      return;
+    }
+    setState(() {
+      _autoPlayEnabled = !_autoPlayEnabled;
+      if (_autoPlayEnabled) {
+        _sustainEnabled = true;
+        _selectReaderChord(_readerChordIndex, source: 'autoplay');
+        _syncBeatTimer(resetBeat: true);
+      } else {
+        _syncBeatTimer();
+      }
+      _logEvent('[AUTOPLAY] ${_autoPlayEnabled ? 'ON' : 'OFF'}');
     });
   }
 
@@ -341,7 +506,43 @@ class _ChordPadScreenState extends State<ChordPadScreen> {
     });
   }
 
+  void _onSoloToggled(int trackIndex) {
+    setState(() {
+      final bool nextSolo = !_solo[trackIndex];
+      _solo[trackIndex] = nextSolo;
+      _audio.setTrackSolo(trackIndex, nextSolo);
+      final String label = _selectedGenre.trackLabels[trackIndex];
+      _logEvent('[MIXER] $label ${nextSolo ? 'SOLO' : 'UNSOLO'}');
+    });
+  }
+
+  void _onMasterVolumeChanged(double value) {
+    setState(() {
+      _masterVolume = value;
+      _audio.setMasterVolume(value);
+    });
+  }
+
+  void _onReverbWetChanged(double value) {
+    setState(() {
+      _reverbWet = value;
+      _audio.setReverbWet(value);
+    });
+  }
+
+  void _onResetMixer() {
+    setState(() {
+      _audio.resetMixer();
+      _syncFromEngine();
+      _logEvent('[MIXER] Reset');
+    });
+  }
+
   void _handleKeyEvent(KeyEvent event) {
+    // Do not steal typing when user is editing URL in the browser panel.
+    if (FocusManager.instance.primaryFocus?.context?.widget is EditableText) {
+      return;
+    }
     // Ignore repeats so holding a key never stutters the chord trigger.
     if (event is KeyRepeatEvent) {
       return;
@@ -350,6 +551,14 @@ class _ChordPadScreenState extends State<ChordPadScreen> {
     final LogicalKeyboardKey key = event.logicalKey;
 
     if (event is KeyDownEvent) {
+      if (key == LogicalKeyboardKey.arrowRight && _parsedSong != null) {
+        setState(() => _stepReaderChord(1, source: 'key →'));
+        return;
+      }
+      if (key == LogicalKeyboardKey.arrowLeft && _parsedSong != null) {
+        setState(() => _stepReaderChord(-1, source: 'key ←'));
+        return;
+      }
       if (key == LogicalKeyboardKey.space) {
         _toggleSustain(source: 'key Space');
         return;
@@ -373,8 +582,9 @@ class _ChordPadScreenState extends State<ChordPadScreen> {
       if (chord == null) {
         return;
       }
-      if (_activeKeys.add(chord.id)) {
-        _handleChordPress(chord.id, 'key ${chord.keyLabel}');
+      final String targetId = chord.displayId(sharpMode: _sharpMode);
+      if (_activeKeys.add(targetId)) {
+        _handleChordPress(targetId, 'key ${chord.keyLabel}');
       }
       return;
     }
@@ -384,7 +594,11 @@ class _ChordPadScreenState extends State<ChordPadScreen> {
       if (chord == null) {
         return;
       }
-      if (_activeKeys.remove(chord.id)) {
+      final String baseId = chord.id;
+      final String sharpId = chord.displayId(sharpMode: true);
+      final bool removed =
+          _activeKeys.remove(sharpId) | _activeKeys.remove(baseId);
+      if (removed) {
         _handleChordRelease('keyUp ${chord.keyLabel}');
       }
     }
@@ -398,11 +612,18 @@ class _ChordPadScreenState extends State<ChordPadScreen> {
           for (int i = 0; i < chords.length; i++) ...[
             if (i > 0) const SizedBox(width: 8),
             Expanded(
-              child: ChordPad(
-                chord: chords[i],
-                isActive: _currentChord == chords[i].id,
-                onPointerDownId: _onPointerDown,
-                onPointerReleaseId: _onPointerRelease,
+              child: Builder(
+                builder: (context) {
+                  final String label =
+                      chords[i].displayId(sharpMode: _sharpMode);
+                  return ChordPad(
+                    chord: chords[i],
+                    displayLabel: label,
+                    isActive: _currentChord == label,
+                    onPointerDownId: _onPointerDown,
+                    onPointerReleaseId: _onPointerRelease,
+                  );
+                },
               ),
             ),
           ],
@@ -437,25 +658,88 @@ class _ChordPadScreenState extends State<ChordPadScreen> {
                   ],
                   const SizedBox(height: 10),
                   Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
-                      children: [
-                        _buildPadRow(majorChords),
-                        const SizedBox(height: 10),
-                        _buildPadRow(minorChords),
-                      ],
+                    child: LayoutBuilder(
+                      builder: (context, constraints) {
+                        final Widget leftArea = Column(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: [
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.stretch,
+                                children: [
+                                  _buildPadRow(majorChords),
+                                  const SizedBox(height: 10),
+                                  _buildPadRow(minorChords),
+                                ],
+                              ),
+                            ),
+                            if (_showMixer) ...[
+                              const SizedBox(height: 10),
+                              MixerPanel(
+                                genre: _selectedGenre,
+                                volumes: _volumes,
+                                muted: _muted,
+                                solo: _solo,
+                                masterVolume: _masterVolume,
+                                reverbWet: _reverbWet,
+                                onVolumeChanged: _onVolumeChanged,
+                                onMuteToggled: _onMuteToggled,
+                                onSoloToggled: _onSoloToggled,
+                                onMasterVolumeChanged: _onMasterVolumeChanged,
+                                onReverbWetChanged: _onReverbWetChanged,
+                                onResetMixer: _onResetMixer,
+                              ),
+                            ],
+                          ],
+                        );
+                        if (!_showBrowser) {
+                          return leftArea;
+                        }
+                        final bool wide = constraints.maxWidth >= 900;
+                        return Row(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: [
+                            Expanded(
+                              flex: wide ? 6 : 5,
+                              child: leftArea,
+                            ),
+                            const SizedBox(width: 12),
+                            Expanded(
+                              flex: wide ? 4 : 5,
+                              child: ChordBrowserPanel(
+                                parsedSong: _parsedSong,
+                                activeChordIndex: _readerChordIndex,
+                                autoPlayEnabled: _autoPlayEnabled,
+                                beatsPerChord: _beatsPerChord,
+                                onSongScanned: _onSongScanned,
+                                onClearSong: () => setState(() {
+                                  _parsedSong = null;
+                                  _autoPlayEnabled = false;
+                                  _syncBeatTimer();
+                                }),
+                                onSelectChordIndex: (idx) => setState(
+                                  () => _selectReaderChord(idx),
+                                ),
+                                onToggleAutoPlay: _toggleAutoPlay,
+                                onChangeBeatsPerChord: (b) =>
+                                    setState(() => _beatsPerChord = b),
+                                onPrevChord: () =>
+                                    setState(() => _stepReaderChord(-1)),
+                                onNextChord: () =>
+                                    setState(() => _stepReaderChord(1)),
+                                onClose: () => setState(() {
+                                  _showBrowser = false;
+                                  _autoPlayEnabled = false;
+                                  _syncBeatTimer();
+                                }),
+                                webViewBuilder: widget.browserWebViewBuilder,
+                              ),
+                            ),
+                          ],
+                        );
+                      },
                     ),
                   ),
-                  if (_showMixer) ...[
-                    const SizedBox(height: 10),
-                    MixerPanel(
-                      genre: _selectedGenre,
-                      volumes: _volumes,
-                      muted: _muted,
-                      onVolumeChanged: _onVolumeChanged,
-                      onMuteToggled: _onMuteToggled,
-                    ),
-                  ],
                   const SizedBox(height: 8),
                   _buildFooter(),
                 ],
@@ -692,7 +976,95 @@ class _ChordPadScreenState extends State<ChordPadScreen> {
                     onPressed: () => _setBpm(_bpm + 5, source: 'ui +'),
                     icon: const Icon(Icons.add_rounded, size: 16),
                   ),
+                  TextButton(
+                    key: const Key('tap_tempo_button'),
+                    onPressed: _onTapTempo,
+                    style: TextButton.styleFrom(
+                      visualDensity: VisualDensity.compact,
+                      padding: const EdgeInsets.symmetric(horizontal: 6),
+                      minimumSize: const Size(36, 28),
+                      foregroundColor: const Color(0xFFFFD54F),
+                    ),
+                    child: const Text(
+                      'Tap',
+                      style: TextStyle(fontSize: 11, fontWeight: FontWeight.w800),
+                    ),
+                  ),
                 ],
+              ),
+            ),
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+              decoration: BoxDecoration(
+                color: const Color(0xFF161616),
+                borderRadius: BorderRadius.circular(10),
+                border: Border.all(
+                  color: _metronomeEnabled
+                      ? const Color(0xFFFFD54F)
+                      : Colors.white12,
+                ),
+              ),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  for (int b = 1; b <= 4; b++) ...[
+                    if (b > 1) const SizedBox(width: 4),
+                    Container(
+                      key: Key('beat_dot_$b'),
+                      width: b == 1 ? 9 : 7,
+                      height: b == 1 ? 9 : 7,
+                      decoration: BoxDecoration(
+                        shape: BoxShape.circle,
+                        color: _currentBeat == b
+                            ? (b == 1
+                                ? const Color(0xFFFFA000)
+                                : const Color(0xFFFFD54F))
+                            : Colors.white12,
+                      ),
+                    ),
+                  ],
+                  const SizedBox(width: 6),
+                  InkWell(
+                    key: const Key('metronome_button'),
+                    onTap: _toggleMetronome,
+                    borderRadius: BorderRadius.circular(6),
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 4,
+                        vertical: 2,
+                      ),
+                      child: Icon(
+                        _metronomeEnabled
+                            ? Icons.timer_rounded
+                            : Icons.timer_outlined,
+                        size: 16,
+                        color: _metronomeEnabled
+                            ? const Color(0xFFFFD54F)
+                            : Colors.white60,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            FilledButton.tonal(
+              key: const Key('sharp_mode_button'),
+              onPressed: _toggleSharpMode,
+              style: FilledButton.styleFrom(
+                visualDensity: VisualDensity.compact,
+                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                backgroundColor: _sharpMode
+                    ? const Color(0xFFFFD54F)
+                    : const Color(0xFF161616),
+                foregroundColor:
+                    _sharpMode ? const Color(0xFF0D0D0D) : Colors.white,
+                side: BorderSide(
+                  color: _sharpMode ? const Color(0xFFFFF8E1) : Colors.white12,
+                ),
+              ),
+              child: const Text(
+                '#/b',
+                style: TextStyle(fontSize: 12, fontWeight: FontWeight.w800),
               ),
             ),
           ],
@@ -701,6 +1073,21 @@ class _ChordPadScreenState extends State<ChordPadScreen> {
           spacing: 8,
           runSpacing: 6,
           children: [
+            IconButton.filledTonal(
+              key: const Key('toggle_browser_button'),
+              tooltip: _showBrowser ? 'Tutup Chord Browser' : 'Buka Chord Browser',
+              style: IconButton.styleFrom(
+                backgroundColor: _showBrowser
+                    ? const Color(0xFFFFD54F)
+                    : const Color(0xFF1F1F1F),
+                foregroundColor: _showBrowser
+                    ? const Color(0xFF0D0D0D)
+                    : const Color(0xFFFFD54F),
+              ),
+              onPressed: () =>
+                  _toggleBrowser(MediaQuery.sizeOf(context).width),
+              icon: const Icon(Icons.public_rounded, size: 18),
+            ),
             IconButton.filledTonal(
               key: const Key('toggle_mixer_button'),
               tooltip: _showMixer ? 'Sembunyikan Mixer' : 'Tampilkan Mixer',

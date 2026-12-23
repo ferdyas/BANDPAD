@@ -8,12 +8,14 @@ class ChordPad extends StatelessWidget {
   const ChordPad({
     super.key,
     required this.chord,
+    this.displayLabel,
     required this.isActive,
     required this.onPointerDownId,
     required this.onPointerReleaseId,
   });
 
   final ChordPadData chord;
+  final String? displayLabel;
   final bool isActive;
   final void Function(int pointerId, String chordId) onPointerDownId;
   final void Function(int pointerId, String chordId, String reason)
@@ -21,6 +23,7 @@ class ChordPad extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final String activeId = displayLabel ?? chord.id;
     final bool isMinor = chord.isMinor;
 
     // Black–Gold palette: warmer dark surface for Major, deeper for Minor.
@@ -42,11 +45,11 @@ class ChordPad extends StatelessWidget {
 
     return Listener(
       behavior: HitTestBehavior.opaque,
-      onPointerDown: (event) => onPointerDownId(event.pointer, chord.id),
+      onPointerDown: (event) => onPointerDownId(event.pointer, activeId),
       onPointerUp: (event) =>
-          onPointerReleaseId(event.pointer, chord.id, 'pointerUp'),
+          onPointerReleaseId(event.pointer, activeId, 'pointerUp'),
       onPointerCancel: (event) =>
-          onPointerReleaseId(event.pointer, chord.id, 'pointerCancel'),
+          onPointerReleaseId(event.pointer, activeId, 'pointerCancel'),
       child: AnimatedContainer(
         duration: const Duration(milliseconds: 65),
         curve: Curves.easeOut,
@@ -68,7 +71,7 @@ class ChordPad extends StatelessWidget {
                 ]
               : const [],
         ),
-        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 8),
+        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 6),
         child: Column(
           mainAxisAlignment: MainAxisAlignment.center,
           children: [
@@ -76,10 +79,10 @@ class ChordPad extends StatelessWidget {
               alignment: Alignment.topLeft,
               child: Container(
                 padding:
-                    const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                    const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
                 decoration: BoxDecoration(
                   color: Colors.black.withValues(alpha: isActive ? 0.16 : 0.45),
-                  borderRadius: BorderRadius.circular(6),
+                  borderRadius: BorderRadius.circular(5),
                   border: Border.all(
                     color: isActive
                         ? Colors.black12
@@ -89,35 +92,41 @@ class ChordPad extends StatelessWidget {
                 child: Text(
                   chord.keyLabel,
                   style: TextStyle(
-                    fontSize: 11,
+                    fontSize: 10,
                     fontWeight: FontWeight.w700,
                     color: hintColor,
                   ),
                 ),
               ),
             ),
-            const Spacer(),
-            FittedBox(
-              fit: BoxFit.scaleDown,
-              child: Text(
-                chord.id,
-                style: TextStyle(
-                  fontSize: 28,
-                  fontWeight: FontWeight.w800,
-                  color: labelColor,
+            Expanded(
+              child: Center(
+                child: FittedBox(
+                  fit: BoxFit.scaleDown,
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Text(
+                        activeId,
+                        style: TextStyle(
+                          fontSize: 28,
+                          fontWeight: FontWeight.w800,
+                          color: labelColor,
+                        ),
+                      ),
+                      Text(
+                        isMinor ? 'Minor' : 'Mayor',
+                        style: TextStyle(
+                          fontSize: 10,
+                          fontWeight: FontWeight.w500,
+                          color: hintColor,
+                        ),
+                      ),
+                    ],
+                  ),
                 ),
               ),
             ),
-            const SizedBox(height: 2),
-            Text(
-              isMinor ? 'Minor' : 'Mayor',
-              style: TextStyle(
-                fontSize: 10,
-                fontWeight: FontWeight.w500,
-                color: hintColor,
-              ),
-            ),
-            const Spacer(),
           ],
         ),
       ),
